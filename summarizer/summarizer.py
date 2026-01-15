@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 
 import argparse
+import logging
 import os
+import re
 import sys
+from typing import Dict, Optional
 
 import ollama
 
@@ -15,20 +18,81 @@ from langchain_community.llms import Ollama
 
 
 class PrintProgressCallback(BaseCallbackHandler):
+    """Callback handler for logging progress during summarization."""
+
+    def __init__(self):
+        super().__init__()
+        self.logger = logging.getLogger(__name__)
+
     def on_chain_start(self, serialized, inputs, **kwargs):
-        print(f"🔄 Starting summarization chain...")
+        self.logger.info("Starting summarization chain...")
 
     def on_chain_end(self, outputs, **kwargs):
-        print(f"✅ Summarization complete.")
+        self.logger.info("Summarization complete.")
 
     def on_llm_start(self, serialized, prompts, **kwargs):
-        print(f"📝 Processing {len(prompts)} chunk(s)...")
+        self.logger.info(f"Processing {len(prompts)} chunk(s)...")
 
     def on_llm_end(self, response, **kwargs):
-        print(f"✔️ Chunk processed!")
+        self.logger.debug("Chunk processed.")
 
     def on_llm_error(self, error, **kwargs):
-        print(f"❌ Error encountered: {error}")
+        self.logger.error(f"Error encountered: {error}")
+
+
+def setup_logging(verbose: bool = False):
+    """
+    Configure logging for the application.
+
+    Args:
+        verbose: If True, set log level to INFO; otherwise WARNING
+    """
+    log_level = logging.INFO if verbose else logging.WARNING
+    logging.basicConfig(
+        level=log_level,
+        format='%(levelname)s: %(message)s',
+        stream=sys.stderr
+    )
+
+
+def validate_instruction_input(instruction: str, instruction_type: str = "instruction") -> str:
+    """
+    Validate user-provided instructions to prevent prompt injection attacks.
+
+    Args:
+        instruction: The instruction text to validate
+        instruction_type: Description of the instruction type for error messages
+
+    Returns:
+        str: The validated instruction
+
+    Raises:
+        ValueError: If the instruction contains suspicious patterns
+    """
+    if not instruction or not instruction.strip():
+        raise ValueError(f"error: {instruction_type} cannot be empty")
+
+    # Check for suspicious patterns that might indicate prompt injection
+    suspicious_patterns = [
+        r'\{\{.*\}\}',  # Template variables that might break LangChain templates
+        r'\{%.*%\}',    # Jinja-style template variables
+    ]
+
+    for pattern in suspicious_patterns:
+        if re.search(pattern, instruction):
+            raise ValueError(
+                f"error: {instruction_type} contains potentially unsafe template syntax. "
+                f"Please remove template variables like {{{{...}}}} from your instructions."
+            )
+
+    # Limit instruction length to prevent extremely long inputs
+    max_length = 10000
+    if len(instruction) > max_length:
+        raise ValueError(
+            f"error: {instruction_type} exceeds maximum length of {max_length} characters"
+        )
+
+    return instruction.strip()
 
 
 parser = argparse.ArgumentParser(
@@ -56,138 +120,223 @@ parser.add_argument('-t', '--summary-type',
                      default='map_reduce')
 parser.add_argument('-u', '--server', type=str,
                      help='URL of the ollama server.')
+parser.add_argument('-n', '--num-ctx', type=int,
+                     help='context window size for the LLM (default: 2048).',
+                     default=2048)
 parser.add_argument('-v', '--verbose', action='store_true', help='provide verbose output.')
 
 
-def read_file_contents(filename):
-    content = None
-    with open(filename) as f:
-        content = f.read()
-    return content
+def read_file_contents(filename: str) -> str:
+    """
+    Read file contents with proper error handling.
+
+    Args:
+        filename: Path to the file to read
+
+    Returns:
+        str: The file contents
+
+    Raises:
+        FileNotFoundError: If the file doesn't exist
+        PermissionError: If the file can't be read due to permissions
+        IOError: For other file reading errors
+    """
+    try:
+        with open(filename, 'r', encoding='utf-8') as f:
+            content = f.read()
+        if not content or not content.strip():
+            raise ValueError(f"error: file '{filename}' is empty")
+        return content
+    except FileNotFoundError:
+        raise FileNotFoundError(f"error: file '{filename}' not found")
+    except PermissionError:
+        raise PermissionError(f"error: permission denied reading file '{filename}'")
+    except UnicodeDecodeError:
+        raise ValueError(f"error: file '{filename}' is not a valid text file (encoding issue)")
+    except Exception as e:
+        raise IOError(f"error: failed to read file '{filename}': {str(e)}")
 
 
-def main():
+def main() -> None:
+    args = parser.parse_args()
 
-  args = parser.parse_args()
+    # Setup logging based on verbosity
+    setup_logging(args.verbose)
+    logger = logging.getLogger(__name__)
 
-  if not os.path.isfile(args.filename):
-      print(f"error: the file '{args.filename}' does not exist.")
-      sys.exit(1)
+    if not os.path.isfile(args.filename):
+        logger.error(f"the file '{args.filename}' does not exist.")
+        sys.exit(1)
 
-  ollama_server = args.server
-    
-  if ollama_server is None:
-    if os.getenv('OLLAMA_HOST') is None:
-      print(f"error: server must be specified.")
-      sys.exit(2)
-    ollama_server = os.getenv('OLLAMA_HOST')
+    ollama_server = args.server
 
-  ollama_model = args.model
+    if ollama_server is None:
+        if os.getenv('OLLAMA_HOST') is None:
+            logger.error("server must be specified.")
+            sys.exit(2)
+        ollama_server = os.getenv('OLLAMA_HOST')
 
-  if ollama_model is None:
-    if os.getenv('OLLAMA_MODEL') is None:
-      ollama_client = ollama.Client(host=ollama_server)
-      models = ollama_client.list()
-      model_names = [model['name'] for model in models['models']]
-      model_str = ", ".join(model_names)
-      print(f"error: pick a model from one of the following options: {model_str}")
-      sys.exit(2)
-    ollama_model = os.getenv('OLLAMA_MODEL')
+    ollama_model = args.model
 
-  init_step = None
-  if args.initial_instructions is not None:
-    init_step = args.initial_instructions
-  elif args.initial_instructions_file is not None:
-    init_step = read_file_contents(args.initial_instructions_file)
-  else:
-    print("error: no instructions provided, use -i or -I")
-    sys.exit(2)
+    if ollama_model is None:
+        if os.getenv('OLLAMA_MODEL') is None:
+            try:
+                ollama_client = ollama.Client(host=ollama_server)
+                models = ollama_client.list()
+                model_names = [model['name'] for model in models['models']]
+                if not model_names:
+                    logger.error(f"no models available on Ollama server at {ollama_server}")
+                    sys.exit(2)
+                model_str = ", ".join(model_names)
+                logger.error(f"pick a model from one of the following options: {model_str}")
+                sys.exit(2)
+            except Exception as e:
+                logger.error(f"failed to connect to Ollama server at {ollama_server}: {str(e)}")
+                sys.exit(2)
+        ollama_model = os.getenv('OLLAMA_MODEL')
 
-  merge_step = None
-  if args.merge_instructions is not None:
-    merge_step = args.merge_instructions
-  elif args.merge_instructions_file is not None:
-    merge_step = read_file_contents(args.merge_instructions_file)
-  else:
-    merge_step = init_step
-    
-  loader = TextLoader(args.filename)
-  docs = loader.load()
-  
-  text_splitter = RecursiveCharacterTextSplitter(
-      chunk_size=args.chunk_size,
-      chunk_overlap=args.overlap)
-  
-  split_docs = text_splitter.split_documents(docs)
+    # Load and validate initial instructions
+    init_step = None
+    try:
+        if args.initial_instructions is not None:
+            init_step = args.initial_instructions
+        elif args.initial_instructions_file is not None:
+            init_step = read_file_contents(args.initial_instructions_file)
+        else:
+            logger.error("no instructions provided, use -i or -I")
+            sys.exit(2)
 
-  if args.verbose:
-    print(f"document split into {len(split_docs)} documents for summarization")
-  
-  llm = Ollama(model=ollama_model, base_url=ollama_server, num_ctx=2048)
+        init_step = validate_instruction_input(init_step, "initial instructions")
+    except (FileNotFoundError, PermissionError, ValueError, IOError) as e:
+        logger.error(str(e))
+        sys.exit(1)
 
-  summarization_chain = None
+    # Load and validate merge instructions
+    merge_step = None
+    try:
+        if args.merge_instructions is not None:
+            merge_step = args.merge_instructions
+        elif args.merge_instructions_file is not None:
+            merge_step = read_file_contents(args.merge_instructions_file)
+        else:
+            merge_step = init_step
 
-  if args.summary_type == 'map_reduce':
-    map_prompt = PromptTemplate.from_template(f"""
-      Summarize text according to these instructions: {init_step}
-      
-      The text to be summarized is:
-      
-      {{text}}
-    """)
-    
-    reduce_prompt = PromptTemplate.from_template(f"""
-      Combine the following summaries according to the instructions: {merge_step}
-      
-      The summaries to be combined are:
-      {{text}}
-    """)
-    
-    summarization_chain = load_summarize_chain(
-      llm,
-      chain_type=args.summary_type,
-      map_prompt=map_prompt,
-      combine_prompt=reduce_prompt)
-    
-  elif args.summary_type == 'refine':
-    question_prompt = PromptTemplate.from_template(f"""
-      Summarize the following text according to these instructions: {init_step}
-      
-      The text to be summarized is:
-      
-      {{text}}
-    """)
+        merge_step = validate_instruction_input(merge_step, "merge instructions")
+    except (FileNotFoundError, PermissionError, ValueError, IOError) as e:
+        logger.error(str(e))
+        sys.exit(1)
 
-    refine_prompt = PromptTemplate.from_template(f"""
-      We have a partial summary of a document. We need to update that summary with subsequent information.
+    # Load and split document
+    try:
+        loader = TextLoader(args.filename, encoding='utf-8')
+        docs = loader.load()
 
-      The current summary is as follows:
+        if not docs or len(docs) == 0:
+            logger.error(f"no content loaded from file '{args.filename}'")
+            sys.exit(1)
 
-      {{existing_answer}}
+        # Check if document is empty
+        total_content = ''.join([doc.page_content for doc in docs])
+        if not total_content.strip():
+            logger.error(f"file '{args.filename}' contains no text content")
+            sys.exit(1)
 
-      The new information to be integrated is as follows:
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=args.chunk_size,
+            chunk_overlap=args.overlap)
 
-      {{text}}
+        split_docs = text_splitter.split_documents(docs)
 
-      Integrate this new information into the existing summary according to the following instructions: {merge_step}
-    """)
+        if not split_docs or len(split_docs) == 0:
+            logger.error("failed to split document into chunks")
+            sys.exit(1)
 
-    summarization_chain = load_summarize_chain(
-      llm,
-      chain_type=args.summary_type,
-      question_prompt=question_prompt,
-      refine_prompt=refine_prompt)
+        logger.info(f"document split into {len(split_docs)} chunks for summarization")
+    except Exception as e:
+        logger.error(f"failed to load or process document '{args.filename}': {str(e)}")
+        sys.exit(1)
 
-  if args.verbose:
-    print(f"summarizing the contents of file {args.filename} with the model {ollama_model}...")
+    # Initialize LLM
+    try:
+        llm = Ollama(model=ollama_model, base_url=ollama_server, num_ctx=args.num_ctx)
+        logger.info(f"initialized Ollama with model '{ollama_model}' (context window: {args.num_ctx})")
+    except Exception as e:
+        logger.error(f"failed to initialize Ollama LLM with model '{ollama_model}': {str(e)}")
+        sys.exit(2)
 
-  applied_callbacks = [PrintProgressCallback()] if args.verbose else []
-  summary = summarization_chain.invoke(split_docs, callbacks=applied_callbacks)
+    summarization_chain = None
 
-  if args.verbose:
-    print("summary complete!\n\n")
-  
-  print(summary['output_text'])
+    if args.summary_type == 'map_reduce':
+        map_prompt = PromptTemplate.from_template(f"""
+Summarize text according to these instructions: {init_step}
+
+The text to be summarized is:
+
+{{text}}
+""")
+
+        reduce_prompt = PromptTemplate.from_template(f"""
+Combine the following summaries according to the instructions: {merge_step}
+
+The summaries to be combined are:
+{{text}}
+""")
+
+        summarization_chain = load_summarize_chain(
+            llm,
+            chain_type=args.summary_type,
+            map_prompt=map_prompt,
+            combine_prompt=reduce_prompt)
+
+    elif args.summary_type == 'refine':
+        question_prompt = PromptTemplate.from_template(f"""
+Summarize the following text according to these instructions: {init_step}
+
+The text to be summarized is:
+
+{{text}}
+""")
+
+        refine_prompt = PromptTemplate.from_template(f"""
+We have a partial summary of a document. We need to update that summary with subsequent information.
+
+The current summary is as follows:
+
+{{existing_answer}}
+
+The new information to be integrated is as follows:
+
+{{text}}
+
+Integrate this new information into the existing summary according to the following instructions: {merge_step}
+""")
+
+        summarization_chain = load_summarize_chain(
+            llm,
+            chain_type=args.summary_type,
+            question_prompt=question_prompt,
+            refine_prompt=refine_prompt)
+
+    logger.info(f"starting summarization with strategy: {args.summary_type}")
+
+    # Run summarization with error handling
+    try:
+        applied_callbacks = [PrintProgressCallback()] if args.verbose else []
+        summary = summarization_chain.invoke(split_docs, callbacks=applied_callbacks)
+
+        logger.info("summarization complete")
+
+        if 'output_text' not in summary:
+            logger.error("summarization completed but no output was generated")
+            sys.exit(1)
+
+        print(summary['output_text'])
+    except KeyboardInterrupt:
+        logger.error("\nsummarization interrupted by user")
+        sys.exit(130)
+    except Exception as e:
+        logger.error(f"summarization failed: {str(e)}")
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()
