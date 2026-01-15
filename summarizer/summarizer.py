@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 
 import argparse
+import logging
 import os
 import re
 import sys
+from typing import Dict, Optional
 
 import ollama
 
@@ -16,23 +18,44 @@ from langchain_community.llms import Ollama
 
 
 class PrintProgressCallback(BaseCallbackHandler):
+    """Callback handler for logging progress during summarization."""
+
+    def __init__(self):
+        super().__init__()
+        self.logger = logging.getLogger(__name__)
+
     def on_chain_start(self, serialized, inputs, **kwargs):
-        print(f"🔄 Starting summarization chain...")
+        self.logger.info("Starting summarization chain...")
 
     def on_chain_end(self, outputs, **kwargs):
-        print(f"✅ Summarization complete.")
+        self.logger.info("Summarization complete.")
 
     def on_llm_start(self, serialized, prompts, **kwargs):
-        print(f"📝 Processing {len(prompts)} chunk(s)...")
+        self.logger.info(f"Processing {len(prompts)} chunk(s)...")
 
     def on_llm_end(self, response, **kwargs):
-        print(f"✔️ Chunk processed!")
+        self.logger.debug("Chunk processed.")
 
     def on_llm_error(self, error, **kwargs):
-        print(f"❌ Error encountered: {error}")
+        self.logger.error(f"Error encountered: {error}")
 
 
-def validate_instruction_input(instruction, instruction_type="instruction"):
+def setup_logging(verbose: bool = False):
+    """
+    Configure logging for the application.
+
+    Args:
+        verbose: If True, set log level to INFO; otherwise WARNING
+    """
+    log_level = logging.INFO if verbose else logging.WARNING
+    logging.basicConfig(
+        level=log_level,
+        format='%(levelname)s: %(message)s',
+        stream=sys.stderr
+    )
+
+
+def validate_instruction_input(instruction: str, instruction_type: str = "instruction") -> str:
     """
     Validate user-provided instructions to prevent prompt injection attacks.
 
@@ -97,10 +120,13 @@ parser.add_argument('-t', '--summary-type',
                      default='map_reduce')
 parser.add_argument('-u', '--server', type=str,
                      help='URL of the ollama server.')
+parser.add_argument('-n', '--num-ctx', type=int,
+                     help='context window size for the LLM (default: 2048).',
+                     default=2048)
 parser.add_argument('-v', '--verbose', action='store_true', help='provide verbose output.')
 
 
-def read_file_contents(filename):
+def read_file_contents(filename: str) -> str:
     """
     Read file contents with proper error handling.
 
@@ -131,18 +157,22 @@ def read_file_contents(filename):
         raise IOError(f"error: failed to read file '{filename}': {str(e)}")
 
 
-def main():
+def main() -> None:
     args = parser.parse_args()
 
+    # Setup logging based on verbosity
+    setup_logging(args.verbose)
+    logger = logging.getLogger(__name__)
+
     if not os.path.isfile(args.filename):
-        print(f"error: the file '{args.filename}' does not exist.")
+        logger.error(f"the file '{args.filename}' does not exist.")
         sys.exit(1)
 
     ollama_server = args.server
 
     if ollama_server is None:
         if os.getenv('OLLAMA_HOST') is None:
-            print(f"error: server must be specified.")
+            logger.error("server must be specified.")
             sys.exit(2)
         ollama_server = os.getenv('OLLAMA_HOST')
 
@@ -155,13 +185,13 @@ def main():
                 models = ollama_client.list()
                 model_names = [model['name'] for model in models['models']]
                 if not model_names:
-                    print(f"error: no models available on Ollama server at {ollama_server}")
+                    logger.error(f"no models available on Ollama server at {ollama_server}")
                     sys.exit(2)
                 model_str = ", ".join(model_names)
-                print(f"error: pick a model from one of the following options: {model_str}")
+                logger.error(f"pick a model from one of the following options: {model_str}")
                 sys.exit(2)
             except Exception as e:
-                print(f"error: failed to connect to Ollama server at {ollama_server}: {str(e)}")
+                logger.error(f"failed to connect to Ollama server at {ollama_server}: {str(e)}")
                 sys.exit(2)
         ollama_model = os.getenv('OLLAMA_MODEL')
 
@@ -173,12 +203,12 @@ def main():
         elif args.initial_instructions_file is not None:
             init_step = read_file_contents(args.initial_instructions_file)
         else:
-            print("error: no instructions provided, use -i or -I")
+            logger.error("no instructions provided, use -i or -I")
             sys.exit(2)
 
         init_step = validate_instruction_input(init_step, "initial instructions")
     except (FileNotFoundError, PermissionError, ValueError, IOError) as e:
-        print(str(e))
+        logger.error(str(e))
         sys.exit(1)
 
     # Load and validate merge instructions
@@ -193,7 +223,7 @@ def main():
 
         merge_step = validate_instruction_input(merge_step, "merge instructions")
     except (FileNotFoundError, PermissionError, ValueError, IOError) as e:
-        print(str(e))
+        logger.error(str(e))
         sys.exit(1)
 
     # Load and split document
@@ -202,13 +232,13 @@ def main():
         docs = loader.load()
 
         if not docs or len(docs) == 0:
-            print(f"error: no content loaded from file '{args.filename}'")
+            logger.error(f"no content loaded from file '{args.filename}'")
             sys.exit(1)
 
         # Check if document is empty
         total_content = ''.join([doc.page_content for doc in docs])
         if not total_content.strip():
-            print(f"error: file '{args.filename}' contains no text content")
+            logger.error(f"file '{args.filename}' contains no text content")
             sys.exit(1)
 
         text_splitter = RecursiveCharacterTextSplitter(
@@ -218,20 +248,20 @@ def main():
         split_docs = text_splitter.split_documents(docs)
 
         if not split_docs or len(split_docs) == 0:
-            print(f"error: failed to split document into chunks")
+            logger.error("failed to split document into chunks")
             sys.exit(1)
 
-        if args.verbose:
-            print(f"document split into {len(split_docs)} documents for summarization")
+        logger.info(f"document split into {len(split_docs)} chunks for summarization")
     except Exception as e:
-        print(f"error: failed to load or process document '{args.filename}': {str(e)}")
+        logger.error(f"failed to load or process document '{args.filename}': {str(e)}")
         sys.exit(1)
 
     # Initialize LLM
     try:
-        llm = Ollama(model=ollama_model, base_url=ollama_server, num_ctx=2048)
+        llm = Ollama(model=ollama_model, base_url=ollama_server, num_ctx=args.num_ctx)
+        logger.info(f"initialized Ollama with model '{ollama_model}' (context window: {args.num_ctx})")
     except Exception as e:
-        print(f"error: failed to initialize Ollama LLM with model '{ollama_model}': {str(e)}")
+        logger.error(f"failed to initialize Ollama LLM with model '{ollama_model}': {str(e)}")
         sys.exit(2)
 
     summarization_chain = None
@@ -287,27 +317,25 @@ Integrate this new information into the existing summary according to the follow
             question_prompt=question_prompt,
             refine_prompt=refine_prompt)
 
-    if args.verbose:
-        print(f"summarizing the contents of file {args.filename} with the model {ollama_model}...")
+    logger.info(f"starting summarization with strategy: {args.summary_type}")
 
     # Run summarization with error handling
     try:
         applied_callbacks = [PrintProgressCallback()] if args.verbose else []
         summary = summarization_chain.invoke(split_docs, callbacks=applied_callbacks)
 
-        if args.verbose:
-            print("summary complete!\n\n")
+        logger.info("summarization complete")
 
         if 'output_text' not in summary:
-            print("error: summarization completed but no output was generated")
+            logger.error("summarization completed but no output was generated")
             sys.exit(1)
 
         print(summary['output_text'])
     except KeyboardInterrupt:
-        print("\nerror: summarization interrupted by user")
+        logger.error("\nsummarization interrupted by user")
         sys.exit(130)
     except Exception as e:
-        print(f"error: summarization failed: {str(e)}")
+        logger.error(f"summarization failed: {str(e)}")
         sys.exit(1)
 
 if __name__ == '__main__':

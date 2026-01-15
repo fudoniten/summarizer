@@ -8,7 +8,10 @@ A command-line tool for summarizing text documents using local Large Language Mo
 - **Multiple Strategies**: Choose between `map_reduce` (parallel) or `refine` (sequential) summarization approaches
 - **Flexible Instructions**: Provide custom summarization instructions inline or from files
 - **Chunked Processing**: Automatically splits large documents into manageable chunks
+- **Configurable Context Window**: Adjust the LLM context window size for your needs
+- **Proper Logging**: Structured logging with configurable verbosity levels
 - **Security**: Built-in input validation to prevent prompt injection attacks
+- **Type Safety**: Full type hints for better code maintainability
 
 ## Prerequisites
 
@@ -64,6 +67,7 @@ python3 -m summarizer.summarizer document.txt \
   -t refine \
   -c 2000 \
   -o 300 \
+  -n 4096 \
   -u http://localhost:11434 \
   -v
 ```
@@ -82,7 +86,8 @@ python3 -m summarizer.summarizer document.txt \
 | `-o, --overlap` | Overlap between chunks (default: 256) |
 | `-t, --summary-type` | Strategy: `map_reduce` or `refine` (default: map_reduce) |
 | `-u, --server` | Ollama server URL (or set `OLLAMA_HOST` env var) |
-| `-v, --verbose` | Enable verbose output |
+| `-n, --num-ctx` | Context window size for LLM (default: 2048) |
+| `-v, --verbose` | Enable verbose logging output |
 
 ## Summarization Strategies
 
