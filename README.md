@@ -156,6 +156,319 @@ Then run:
 python3 -m summarizer.summarizer document.txt -I instructions.txt -m llama2
 ```
 
+## Effective Prompting Guide
+
+Writing effective prompts is crucial for getting high-quality summaries. This section provides examples and best practices.
+
+### Prompting Best Practices
+
+1. **Be Specific**: Clearly define what you want in the output (length, format, focus areas)
+2. **Use Structure**: Organize your instructions with numbered lists or sections
+3. **Define the Role**: Tell the LLM what perspective to take (e.g., "You are a technical reviewer")
+4. **Specify Format**: If you want bullets, JSON, or specific structure, say so explicitly
+5. **Give Examples**: When possible, show an example of desired output format
+6. **Set Constraints**: Specify length limits, what to include/exclude, tone
+
+### Task-Specific Prompt Examples
+
+#### 1. Academic Paper Summarization
+
+**Goal**: Extract methodology, findings, and implications from research papers
+
+```bash
+python3 -m summarizer.summarizer research_paper.txt \
+  -i "You are a research analyst. Create a structured summary with these sections:
+1. RESEARCH QUESTION: What problem does this paper address?
+2. METHODOLOGY: What approach did the researchers use?
+3. KEY FINDINGS: What were the main results? (bullet points)
+4. LIMITATIONS: What are the study's limitations?
+5. IMPLICATIONS: What does this mean for the field?
+
+Keep the total summary under 400 words. Use clear, academic language." \
+  -m llama2 \
+  -t refine \
+  -c 2000 \
+  -n 4096
+```
+
+#### 2. Meeting Notes to Action Items
+
+**Goal**: Extract concrete action items with owners and deadlines
+
+```bash
+python3 -m summarizer.summarizer meeting_notes.txt \
+  -i "Extract all action items, decisions, and deadlines from these meeting notes.
+Format each item as:
+- ACTION: [what needs to be done]
+- OWNER: [who is responsible]
+- DEADLINE: [when it's due, or 'Not specified']
+
+If multiple action items exist, list them as separate bullet points.
+Ignore general discussion points that don't require action." \
+  -s "Combine all action items into a single prioritized list. Remove duplicates.
+Group by urgency: URGENT (this week), SOON (this month), LATER (beyond this month)." \
+  -m mistral \
+  -t map_reduce
+```
+
+#### 3. Technical Documentation Condensation
+
+**Goal**: Create concise technical reference from verbose documentation
+
+```bash
+python3 -m summarizer.summarizer api_docs.txt \
+  -i "You are a technical writer. Create a concise reference guide that includes:
+- Core concepts (2-3 sentences each)
+- Key API endpoints or functions (name, purpose, key parameters)
+- Important warnings or gotchas
+- Code examples (preserve any code blocks exactly as written)
+
+Format: Use markdown with ### for sections and - for bullet points.
+Length: Aim for 50% reduction from original.
+Audience: Experienced developers who need quick reference." \
+  -m codellama \
+  -t refine \
+  -n 8192
+```
+
+#### 4. Legal Document Key Points
+
+**Goal**: Extract critical obligations, dates, and terms from legal documents
+
+```bash
+python3 -m summarizer.summarizer contract.txt \
+  -i "Analyze this legal document and extract:
+
+**PARTIES INVOLVED**: List all parties and their roles
+
+**KEY OBLIGATIONS**: What must each party do?
+
+**IMPORTANT DATES**: Deadlines, effective dates, termination dates
+
+**FINANCIAL TERMS**: Payments, fees, penalties
+
+**TERMINATION CONDITIONS**: Under what conditions can this be terminated?
+
+**RISKS/LIABILITIES**: What are the key risk areas?
+
+Use precise legal language. Cite specific clause numbers when possible." \
+  -m mixtral \
+  -t refine \
+  -n 8192
+```
+
+#### 5. Customer Feedback Analysis
+
+**Goal**: Identify themes and sentiment from multiple feedback entries
+
+```bash
+python3 -m summarizer.summarizer customer_feedback.txt \
+  -i "Analyze this customer feedback and identify:
+1. Main themes (what are customers talking about?)
+2. Sentiment for each theme (positive/negative/mixed)
+3. Specific pain points mentioned
+4. Feature requests
+5. Urgency level (critical issues vs. nice-to-haves)
+
+Format as a bullet list under each category." \
+  -s "Create a unified analysis combining all themes. Rank issues by:
+- Frequency (how many customers mentioned it)
+- Severity (how much it impacts customers)
+Provide a 'TOP 3 PRIORITIES' section at the end." \
+  -m llama2 \
+  -t map_reduce
+```
+
+#### 6. Code Review Summary
+
+**Goal**: Summarize code changes, potential issues, and review feedback
+
+```bash
+python3 -m summarizer.summarizer code_review.txt \
+  -i "You are a senior software engineer reviewing code changes. Summarize:
+
+CHANGES MADE:
+- What was modified and why
+
+CODE QUALITY:
+- Strengths of this implementation
+- Concerns or potential issues
+
+SECURITY/PERFORMANCE:
+- Any security considerations
+- Performance implications
+
+RECOMMENDATIONS:
+- Must-fix issues (blocking)
+- Nice-to-have improvements (non-blocking)
+
+Be constructive and specific. Reference file/line numbers when mentioned." \
+  -m codellama \
+  -t refine
+```
+
+#### 7. News Article Summarization with Bias Detection
+
+**Goal**: Summarize news while identifying potential bias
+
+```bash
+python3 -m summarizer.summarizer news_article.txt \
+  -i "Summarize this news article objectively. Include:
+
+WHO: Key people and organizations involved
+WHAT: What happened (stick to facts)
+WHEN/WHERE: Time and location context
+WHY: Stated reasons and motivations
+IMPACT: Who is affected and how
+
+BIAS INDICATORS:
+- Loaded language or emotional appeals
+- Missing perspectives or one-sided coverage
+- Factual claims vs. opinions
+
+Keep the summary factual and balanced. Distinguish clearly between facts and analysis." \
+  -m llama2 \
+  -t refine
+```
+
+#### 8. Financial Report Executive Summary
+
+**Goal**: Extract key metrics and trends for executives
+
+```bash
+python3 -m summarizer.summarizer financial_report.txt \
+  -i "Create an executive summary for leadership. Focus on:
+
+KEY METRICS (with numbers):
+- Revenue, profit, growth rates
+- Compare to previous period and targets
+
+NOTABLE TRENDS:
+- What's improving? What's declining?
+- Why? (brief explanation)
+
+RISKS & OPPORTUNITIES:
+- Top 3 concerns
+- Top 3 opportunities
+
+RECOMMENDATIONS:
+- What actions should be taken?
+
+Use clear, non-technical language. Include specific numbers. Keep under 300 words." \
+  -m mixtral \
+  -t map_reduce \
+  -c 3000
+```
+
+#### 9. Multi-Document Literature Review
+
+**Goal**: Synthesize findings across multiple related documents
+
+Create an instruction file `lit_review_instructions.txt`:
+
+```
+You are a research synthesizer. For each document chunk, extract:
+
+1. MAIN ARGUMENT/THESIS: What is this source claiming?
+2. EVIDENCE: What data or reasoning supports it?
+3. METHODOLOGY: How was this determined? (if applicable)
+4. CONTRADICTIONS: Does this conflict with other sources?
+5. UNIQUE CONTRIBUTION: What does this add to the topic?
+
+Be objective. Note areas of consensus vs. debate.
+```
+
+Create merge instructions `lit_review_merge.txt`:
+
+```
+Synthesize all summaries into a coherent literature review:
+
+CONSENSUS FINDINGS: What do most sources agree on?
+AREAS OF DEBATE: Where do sources contradict?
+RESEARCH GAPS: What questions remain unanswered?
+METHODOLOGICAL PATTERNS: What approaches are common?
+
+Organize by theme, not by source. Show the state of knowledge on this topic.
+Include a "KEY TAKEAWAYS" section with 3-5 bullet points at the end.
+```
+
+Then run:
+
+```bash
+python3 -m summarizer.summarizer literature_corpus.txt \
+  -I lit_review_instructions.txt \
+  -S lit_review_merge.txt \
+  -m mixtral \
+  -t map_reduce \
+  -c 3000 \
+  -n 8192
+```
+
+### Strategy Selection Guide
+
+Choose your summarization strategy based on document characteristics:
+
+**Use `map_reduce` when**:
+- Document has independent sections (reports, compilations, multiple feedback entries)
+- Speed is important (processes chunks in parallel)
+- Different sections cover different topics
+- You want to identify patterns across sections
+
+**Use `refine` when**:
+- Document has continuous narrative (articles, papers, stories)
+- Coherence across sections is critical
+- Later sections reference earlier content
+- Building up context sequentially improves quality
+
+### Common Pitfalls to Avoid
+
+❌ **Too Vague**: "Summarize this document"
+✅ **Specific**: "Extract the 3 main arguments and supporting evidence for each"
+
+❌ **No Format**: Instructions without structure guidance
+✅ **Formatted**: "Use bullet points with bold headers for each section"
+
+❌ **Conflicting Goals**: "Be brief but include every detail"
+✅ **Clear Priorities**: "Prioritize key findings over methodology details. Max 200 words."
+
+❌ **Implicit Expectations**: Assuming the LLM knows what you want
+✅ **Explicit Instructions**: "List numerical data as-is, don't round. Include units."
+
+### Advanced: Instruction File Templates
+
+For complex recurring tasks, create reusable instruction files:
+
+**template_extraction.txt**:
+```
+You are a data extraction specialist. From the provided text, extract:
+
+[SPECIFY FIELDS TO EXTRACT]
+
+Output format:
+FIELD_NAME: [extracted value or "Not found"]
+
+Rules:
+- Preserve exact wording for quotes
+- If information is ambiguous, note: "Unclear - [explain]"
+- If information is missing, note: "Not mentioned"
+- Do not infer or guess
+```
+
+**template_transformation.txt**:
+```
+Transform this content into [TARGET FORMAT].
+
+Source audience: [ORIGINAL AUDIENCE]
+Target audience: [NEW AUDIENCE]
+
+Changes needed:
+- Tone: [FORMAL/CASUAL/TECHNICAL]
+- Detail level: [MORE/LESS DETAILED]
+- Focus: [WHAT TO EMPHASIZE]
+
+Preserve: [WHAT MUST STAY THE SAME]
+```
+
 ## Security
 
 The tool includes built-in security features:
