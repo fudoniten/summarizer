@@ -110,10 +110,11 @@ parser.add_argument('-S', '--merge-instructions-file', type=str,
                     help="file containing instructions on how the enhance or integration step should combine documents (during the refine/reduce step).")
 parser.add_argument('-m', '--model', type=str, help='model to use by ollama.')
 parser.add_argument('-c', '--chunk-size', type=int,
-                     help='size of chunks to break text into for summary.', default=1900)
+                     help='size of chunks to break text into for summary (in characters). Default 6000 chars ≈ 1500 tokens, leaving room for prompts and output in an 8K context window.',
+                     default=6000)
 parser.add_argument('-o', '--overlap', type=int,
                      help='size of overlap between chunks, to provide shared context.',
-                     default=256)
+                     default=400)
 parser.add_argument('-t', '--summary-type',
                      choices=['map_reduce', 'refine'],
                      help='what approach to use when summarizing: map_reduce (parallel) or refine (sequential).',
@@ -121,8 +122,8 @@ parser.add_argument('-t', '--summary-type',
 parser.add_argument('-u', '--server', type=str,
                      help='URL of the ollama server.')
 parser.add_argument('-n', '--num-ctx', type=int,
-                     help='context window size for the LLM (default: 2048).',
-                     default=2048)
+                     help='context window size for the LLM in tokens (default: 8192). Note: 1 token ≈ 4 characters for English text.',
+                     default=8192)
 parser.add_argument('-v', '--verbose', action='store_true', help='provide verbose output.')
 
 
@@ -267,20 +268,39 @@ def main() -> None:
     summarization_chain = None
 
     if args.summary_type == 'map_reduce':
-        map_prompt = PromptTemplate.from_template(f"""
-Summarize text according to these instructions: {init_step}
+        map_prompt = PromptTemplate.from_template(f"""You are an expert document analyst. Your task is to create a focused summary of the text section provided below.
 
-The text to be summarized is:
+INSTRUCTIONS:
+{init_step}
 
+IMPORTANT GUIDELINES:
+- Focus on extracting the most relevant information according to the instructions
+- Maintain accuracy and preserve key details, numbers, and specific terminology
+- If the text section is incomplete (starts/ends mid-sentence), work with what's provided
+- Use clear, concise language
+- Structure your summary logically (use bullet points, sections, or paragraphs as appropriate)
+
+TEXT TO SUMMARIZE:
 {{text}}
-""")
 
-        reduce_prompt = PromptTemplate.from_template(f"""
-Combine the following summaries according to the instructions: {merge_step}
+YOUR SUMMARY:""")
 
-The summaries to be combined are:
+        reduce_prompt = PromptTemplate.from_template(f"""You are an expert synthesis analyst. You have been provided with multiple summaries from different sections of a document. Your task is to combine these into a single, coherent summary.
+
+INTEGRATION INSTRUCTIONS:
+{merge_step}
+
+KEY OBJECTIVES:
+- Synthesize information from all summaries into a unified whole
+- Eliminate redundancy while preserving unique insights from each section
+- Maintain logical flow and coherence in the final output
+- Identify and highlight patterns, themes, or contradictions across sections
+- Ensure the final summary accurately represents the complete document
+
+SUMMARIES TO COMBINE:
 {{text}}
-""")
+
+YOUR INTEGRATED SUMMARY:""")
 
         summarization_chain = load_summarize_chain(
             llm,
@@ -289,27 +309,48 @@ The summaries to be combined are:
             combine_prompt=reduce_prompt)
 
     elif args.summary_type == 'refine':
-        question_prompt = PromptTemplate.from_template(f"""
-Summarize the following text according to these instructions: {init_step}
+        question_prompt = PromptTemplate.from_template(f"""You are an expert document analyst. Your task is to create an initial summary of the first section of a document. This summary will be progressively refined as you encounter additional sections.
 
-The text to be summarized is:
+INSTRUCTIONS:
+{init_step}
 
+IMPORTANT GUIDELINES:
+- Extract the most relevant information according to the instructions
+- Maintain accuracy and preserve key details, numbers, and specific terminology
+- Structure your summary clearly for easy refinement later
+- Use clear, concise language
+
+TEXT TO SUMMARIZE:
 {{text}}
-""")
 
-        refine_prompt = PromptTemplate.from_template(f"""
-We have a partial summary of a document. We need to update that summary with subsequent information.
+YOUR INITIAL SUMMARY:""")
 
-The current summary is as follows:
+        refine_prompt = PromptTemplate.from_template(f"""You are an expert document analyst performing incremental summarization. You have created a summary so far, and now you need to refine it by incorporating new information from the next section of the document.
 
+YOUR CURRENT SUMMARY:
 {{existing_answer}}
 
-The new information to be integrated is as follows:
-
+NEW SECTION TO INTEGRATE:
 {{text}}
 
-Integrate this new information into the existing summary according to the following instructions: {merge_step}
-""")
+REFINEMENT INSTRUCTIONS:
+{merge_step}
+
+YOUR TASK:
+- Read the new section carefully
+- Identify information that adds to, clarifies, or contradicts your current summary
+- Update your summary to incorporate this new information
+- Maintain coherence and logical flow
+- Preserve important details from both the existing summary and new section
+- If new information contradicts earlier content, acknowledge this appropriately
+
+REQUIREMENTS:
+- Keep your refined summary concise while being comprehensive
+- Maintain the structure and format established in your instructions
+- Ensure the summary flows naturally as a unified document
+- Do not simply append the new information; integrate it thoughtfully
+
+YOUR REFINED SUMMARY:""")
 
         summarization_chain = load_summarize_chain(
             llm,

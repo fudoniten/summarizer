@@ -65,9 +65,9 @@ python3 -m summarizer.summarizer document.txt \
   -s "Combine these summaries into a cohesive overview" \
   -m llama2 \
   -t refine \
-  -c 2000 \
-  -o 300 \
-  -n 4096 \
+  -c 6000 \
+  -o 400 \
+  -n 8192 \
   -u http://localhost:11434 \
   -v
 ```
@@ -82,12 +82,83 @@ python3 -m summarizer.summarizer document.txt \
 | `-s, --merge-instructions` | Instructions for combining summaries |
 | `-S, --merge-instructions-file` | File containing merge instructions |
 | `-m, --model` | Ollama model to use (or set `OLLAMA_MODEL` env var) |
-| `-c, --chunk-size` | Size of text chunks (default: 1900) |
-| `-o, --overlap` | Overlap between chunks (default: 256) |
+| `-c, --chunk-size` | Size of text chunks in characters (default: 6000) |
+| `-o, --overlap` | Overlap between chunks in characters (default: 400) |
 | `-t, --summary-type` | Strategy: `map_reduce` or `refine` (default: map_reduce) |
 | `-u, --server` | Ollama server URL (or set `OLLAMA_HOST` env var) |
-| `-n, --num-ctx` | Context window size for LLM (default: 2048) |
+| `-n, --num-ctx` | Context window size for LLM in tokens (default: 8192) |
 | `-v, --verbose` | Enable verbose logging output |
+
+### Understanding Tokens vs. Characters
+
+**Important**: LLMs work with tokens, not characters. The relationship is approximately:
+
+- **1 token ≈ 4 characters** for English text
+- **1 token ≈ 0.75 words** on average
+
+This means:
+- 8K token context ≈ 32,000 characters ≈ 6,000 words
+- 4K token context ≈ 16,000 characters ≈ 3,000 words
+
+The default chunk size (6000 characters ≈ 1500 tokens) leaves room for:
+- The enhanced system prompts (~500-800 tokens)
+- User instructions (~200-500 tokens)
+- Output generation (~2000-4000 tokens)
+- Safety margin for context window
+
+**Adjusting for your model**:
+- Check your model's context window: `ollama show <model> | grep context`
+- For 4K models: use `-n 4096 -c 3000`
+- For 8K models: use `-n 8192 -c 6000` (default)
+- For 16K+ models: use `-n 16384 -c 12000`
+
+Always leave at least 40-50% of the context window free for prompts and output.
+
+## Enhanced Default Prompts
+
+This tool includes carefully engineered default prompts that improve output quality:
+
+### Role-Based Prompting
+- **Map/Initial phase**: "You are an expert document analyst"
+- **Reduce/Refine phase**: "You are an expert synthesis analyst"
+
+Clear role definition helps the LLM understand the expected expertise level and perspective.
+
+### Structured Guidance
+Each prompt includes:
+- Clear section headers (INSTRUCTIONS, GUIDELINES, REQUIREMENTS)
+- Explicit objectives and constraints
+- Format expectations
+- Edge case handling (incomplete sections, contradictions)
+
+### Key Improvements Over Basic Prompts
+
+**Before** (basic):
+```
+Summarize text according to these instructions: {instructions}
+The text to be summarized is: {text}
+```
+
+**After** (enhanced):
+```
+You are an expert document analyst. Your task is to create a focused summary...
+
+INSTRUCTIONS: {instructions}
+
+IMPORTANT GUIDELINES:
+- Focus on extracting the most relevant information
+- Maintain accuracy and preserve key details
+- Use clear, concise language
+[...]
+```
+
+**Benefits**:
+- More consistent output format
+- Better adherence to instructions
+- Higher quality summaries out-of-the-box
+- Clearer handling of edge cases (incomplete chunks, contradictions)
+
+These prompts work even with simple user instructions like "summarize this", but shine when combined with the detailed instructions from the [Effective Prompting Guide](#effective-prompting-guide).
 
 ## Summarization Strategies
 
