@@ -6,3 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "summarizer"
 version = "0.1.0"
 dependencies = [ "ollama", "langchain" ]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+]
